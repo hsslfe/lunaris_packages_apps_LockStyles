@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Paint
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
@@ -70,6 +71,7 @@ import org.lunaris.lockstyles.CustomClocks
 import org.lunaris.lockstyles.DepthSubject
 import org.lunaris.lockstyles.DynamicClocks
 import org.lunaris.lockstyles.GalleryStore
+import org.lunaris.lockstyles.GalleryRenderer
 import org.lunaris.lockstyles.GalleryWallpaper
 import org.lunaris.lockstyles.supportsDepth
 import org.lunaris.lockstyles.wantsDepth
@@ -97,6 +99,7 @@ internal class DepthPreviewSession(
     val prepared: PreparedDepthScene?,
     val foreground: SpatialWallpaperDrawable,
     val background: SpatialWallpaperDrawable?,
+    val appliedPhoto: Bitmap?,
     val isLive: Boolean,
     val cached: Boolean,
 )
@@ -241,6 +244,21 @@ internal fun rememberDepthPreview(
             }
         }
     }
+    // For the installed static wallpaper, use its actual crop instead of
+    // regenerating the gallery image. Keep the prepared spatial scene when available.
+    val appliedPhoto by produceState<Bitmap?>(null, subjectPath, revision, isLiveSubject, spatial, wallpaper) {
+        value = if (isLiveSubject && spatial && (wallpaper == null || !wallpaper.kind.live)) {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    wm.getWallpaperFile(WallpaperManager.FLAG_LOCK)?.use {
+                        BitmapFactory.decodeFileDescriptor(it.fileDescriptor)
+                    } ?: wm.getWallpaperFile(WallpaperManager.FLAG_SYSTEM)?.use {
+                        BitmapFactory.decodeFileDescriptor(it.fileDescriptor)
+                    }
+                }.getOrNull()
+            }
+        } else null
+    }
     val driver = remember(context, subjectPath) { DepthPreviewMotion(context) }
     val lifecycle = rememberWidgetLifecycle()
     val moving = spatial && prepared != null && raw != null
@@ -273,7 +291,7 @@ internal fun rememberDepthPreview(
             driver.motion.setActive(false, false)
         }
     }
-    return remember(raw, prepared, driver, geometry, isLiveSubject, cachedBitmap) {
+    return remember(raw, prepared, driver, geometry, isLiveSubject, cachedBitmap, appliedPhoto) {
         val bitmap = raw ?: return@remember null
         val scene = prepared?.scene
         val foreground = SpatialWallpaperDrawable(bitmap, scene?.subjectDepth,
@@ -283,7 +301,7 @@ internal fun rememberDepthPreview(
                 setSubjectUnderlay(bitmap, it.subjectDepth, it.depthWidth, it.depthHeight)
             }
         }
-        DepthPreviewSession(geometry, driver, prepared, foreground, background,
+        DepthPreviewSession(geometry, driver, prepared, foreground, background, appliedPhoto,
             isLive = isLiveSubject, cached = cachedBitmap != null)
     }
 }
@@ -295,9 +313,27 @@ internal fun DepthPreviewProvider(wallpaper: GalleryWallpaper?, enabled: Boolean
     CompositionLocalProvider(LocalDepthPreview provides session, content = content)
 }
 
+internal fun Modifier.depthTransform(
+    geometry: ClockPreviewGeometry,
+    session: DepthPreviewSession?,
+): Modifier = graphicsLayer {
+    val frame = session?.geometry ?: geometry
+    transformOrigin = TransformOrigin(frame.wallpaperPivotX / frame.screenWidth,
+        frame.wallpaperPivotY / frame.screenHeight)
+    val driver = session?.takeIf { it.prepared != null }?.driver
+    scaleX = frame.wallpaperScale * (driver?.scale ?: 1f)
+    scaleY = scaleX
+}
+
 @Composable
-internal fun depthPreviewScale(wallpaper: GalleryWallpaper? = null): Float =
-    LocalDepthPreview.current?.driver?.scale ?: 1f
+internal fun AppliedDepthPhoto(bitmap: Bitmap, modifier: Modifier) {
+    val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+    Canvas(modifier) {
+        drawIntoCanvas {
+            GalleryRenderer.drawCentreCrop(it.nativeCanvas, bitmap, size.width, size.height, paint)
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -325,11 +361,7 @@ internal fun DepthWallpaperLayer(
     LaunchedEffect(session.foreground) {
         if (appear.value < 1f) appear.animateTo(1f, appearSpec)
     }
-    Canvas(Modifier.fillMaxSize().graphicsLayer {
-        transformOrigin = TransformOrigin(geometry.wallpaperPivotX / geometry.screenWidth,
-            geometry.wallpaperPivotY / geometry.screenHeight)
-        scaleX = geometry.wallpaperScale * session.driver.scale
-        scaleY = geometry.wallpaperScale * session.driver.scale
+    Canvas(Modifier.fillMaxSize().depthTransform(geometry, session).graphicsLayer {
         alpha = appear.value
     }) {
         val drawable = session.foreground
@@ -396,13 +428,10 @@ internal fun DepthWallpaperPreview() {
             .clip(MaterialTheme.shapes.extraLarge).background(Color.Black)) {
             LockScreenPreviewLayout(Modifier.fillMaxSize(), showDepth = true) {
                 val session = LocalDepthPreview.current
-                val background = Modifier.fillMaxSize().graphicsLayer {
-                    transformOrigin = TransformOrigin(geometry.wallpaperPivotX / geometry.screenWidth,
-                        geometry.wallpaperPivotY / geometry.screenHeight)
-                    scaleX = geometry.wallpaperScale * (session?.driver?.scale ?: 1f)
-                    scaleY = geometry.wallpaperScale * (session?.driver?.scale ?: 1f)
-                }
+                val background = Modifier.fillMaxSize().depthTransform(geometry, session)
+                val appliedPhoto = session?.appliedPhoto
                 if (session?.background != null) DepthWallpaperBackground(background)
+                else if (appliedPhoto != null) AppliedDepthPhoto(appliedPhoto, background)
                 else bitmap?.let { Image(it.asImageBitmap(), null, background, contentScale = ContentScale.Crop) }
                 if (geometry.wallpaperDimAmount > 0f)
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = geometry.wallpaperDimAmount)))

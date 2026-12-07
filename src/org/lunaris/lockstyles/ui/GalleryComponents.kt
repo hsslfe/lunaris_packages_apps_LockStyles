@@ -142,18 +142,13 @@ internal fun LockScreenWallpaper(
     live: Boolean = true,
 ) {
     val geometry = CustomClocks.geometry(LocalContext.current)
-    val spatialScale = depthPreviewScale(wallpaper)
-    val spatialBackground = LocalDepthPreview.current?.background
+    val session = LocalDepthPreview.current
     Box(modifier) {
-        val background = Modifier.fillMaxSize().graphicsLayer {
-            transformOrigin = TransformOrigin(geometry.wallpaperPivotX / geometry.screenWidth,
-                geometry.wallpaperPivotY / geometry.screenHeight)
-            scaleX = geometry.wallpaperScale * spatialScale
-            scaleY = geometry.wallpaperScale * spatialScale
-        }
-        if (spatialBackground != null) {
-            DepthWallpaperBackground(background)
-        } else if (live) LiveWallpaper(wallpaper, background)
+        val background = Modifier.fillMaxSize().depthTransform(geometry, session)
+        val appliedPhoto = session?.appliedPhoto
+        if (session?.background != null) DepthWallpaperBackground(background)
+        else if (appliedPhoto != null) AppliedDepthPhoto(appliedPhoto, background)
+        else if (live) LiveWallpaper(wallpaper, background)
         else WallpaperImage(wallpaper, background)
         if (geometry.wallpaperDimAmount > 0f) {
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = geometry.wallpaperDimAmount)))

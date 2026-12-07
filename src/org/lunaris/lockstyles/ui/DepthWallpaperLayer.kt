@@ -15,6 +15,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.net.Uri
 import android.os.ParcelFileDescriptor
@@ -75,7 +76,6 @@ import org.lunaris.lockstyles.CustomClocks
 import org.lunaris.lockstyles.DepthSubject
 import org.lunaris.lockstyles.DynamicClocks
 import org.lunaris.lockstyles.GalleryStore
-import org.lunaris.lockstyles.GalleryRenderer
 import org.lunaris.lockstyles.GalleryWallpaper
 import org.lunaris.lockstyles.supportsDepth
 import org.lunaris.lockstyles.wantsDepth
@@ -280,7 +280,7 @@ internal fun rememberDepthPreview(
     // while retaining the prepared spatial scene and saved-subject support.
     val cache = LocalGalleryPreviewCache.current
     val assetKey = depthPreviewKey(context, subjectPath, geometry,
-        isLiveSubject && spatial && (wallpaper == null || !wallpaper.kind.live))
+        isLiveSubject && (wallpaper == null || !wallpaper.kind.live))
     val revision = assetKey.revision
     val cachedBitmap = remember(assetKey) {
         if (assetKey.flag == 0) DepthSubjectBitmapCache.get(subjectPath, revision,
@@ -364,20 +364,43 @@ internal fun Modifier.depthTransform(
     geometry: ClockPreviewGeometry,
     session: DepthPreviewSession?,
 ): Modifier = graphicsLayer {
+    // Match the same geometry and centered overscan in both preview layers.
+    // SpatialWallpaperDrawable already applies depth tilt and subject offsets.
     val frame = session?.geometry ?: geometry
-    transformOrigin = TransformOrigin(frame.wallpaperPivotX / frame.screenWidth,
-        frame.wallpaperPivotY / frame.screenHeight)
+    val pivotX = frame.wallpaperPivotX / frame.screenWidth
+    val pivotY = frame.wallpaperPivotY / frame.screenHeight
+    transformOrigin = TransformOrigin(pivotX, pivotY)
     val driver = session?.takeIf { it.prepared != null }?.driver
-    scaleX = frame.wallpaperScale * (driver?.scale ?: 1f)
+    val spatialScale = driver?.scale ?: 1f
+    scaleX = frame.wallpaperScale * spatialScale
     scaleY = scaleX
+    val compensation = frame.wallpaperScale * (1f - spatialScale)
+    translationX = compensation * size.width * (0.5f - pivotX)
+    translationY = compensation * size.height * (0.5f - pivotY)
 }
 
 @Composable
 internal fun AppliedDepthPhoto(bitmap: Bitmap, modifier: Modifier) {
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+    val matrix = remember { Matrix() }
     Canvas(modifier) {
+        // Match FadeBottomDrawable's cover transform exactly. An integer
+        // source crop shifts or stretches the photo relative to its cutout.
+        val scale = maxOf(size.width / bitmap.width, size.height / bitmap.height)
+        matrix.setScale(scale, scale)
+        matrix.postTranslate(
+            (size.width - bitmap.width * scale) / 2f,
+            (size.height - bitmap.height * scale) / 2f,
+        )
         drawIntoCanvas {
-            GalleryRenderer.drawCentreCrop(it.nativeCanvas, bitmap, size.width, size.height, paint)
+            val canvas = it.nativeCanvas
+            val saved = canvas.save()
+            canvas.clipRect(0f, 0f, size.width, size.height)
+            try {
+                canvas.drawBitmap(bitmap, matrix, paint)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
         }
     }
 }

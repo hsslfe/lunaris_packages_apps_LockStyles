@@ -87,6 +87,8 @@ import org.lunaris.lockstyles.GalleryWallpaper
 import org.lunaris.lockstyles.StockClock
 import org.lunaris.lockstyles.WebShuffle
 import org.lunaris.lockstyles.settings.ExtraInfoSettings
+import org.lunaris.lockstyles.settings.Keys
+import org.lunaris.lockstyles.settings.state
 import org.lunaris.lockstyles.settings.ExtraInfoSettingsProvider
 import org.lunaris.lockstyles.settings.PresetSettings
 import org.lunaris.lockstyles.settings.ui.components.squishable
@@ -390,6 +392,7 @@ fun CustomClockLayer(
     homeScreen: Boolean = false,
     dozing: Boolean = false,
     immediatePreview: Boolean = false,
+    lockscreenWeather: CustomClocks.PreviewWeather? = null,
 ) {
     val context = LocalContext.current
     val fallbackTuning = remember { CustomClocks.Tuning.load(context) }
@@ -426,9 +429,10 @@ fun CustomClockLayer(
     val assetsSeq = configuration.assetsSeq
     val minute = previewMinute()
     val stockStyle = style.takeIf { it.face == 0 }
+    val inlineWeather = lockscreenWeather.takeIf { !homeScreen }
     fun renderPreview() = CustomClocks.preview(context, style.face, frame.width, color,
         tuning = currentTuning, glassBackground = glass, homeScreen = homeScreen,
-        font = style.font, stockStyle = stockStyle)
+        font = style.font, stockStyle = stockStyle, weather = inlineWeather)
 
     // The pager, moving card and editor have separate compositions. Seed each
     // with the same full-size cached clock instead of drawing an empty frame.
@@ -436,12 +440,12 @@ fun CustomClockLayer(
     var preview by remember {
         mutableStateOf(if (holdForGlass) null else
             CustomClocks.cachedPreview(context, style.face, frame.width, color,
-                currentTuning, glass, homeScreen, style.font, stockStyle)
+                currentTuning, glass, homeScreen, style.font, stockStyle, inlineWeather)
                 ?: if (immediatePreview) renderPreview() else null)
     }
     LaunchedEffect(style.face, style.font, style.small, style.preset,
         style.rounded, style.stockAxes, color, frame.width, currentTuning,
-        glass, holdForGlass, assetsSeq, homeScreen, geometry, minute) {
+        glass, holdForGlass, assetsSeq, homeScreen, geometry, minute, inlineWeather) {
         preview = if (holdForGlass) null else renderPreview()
     }
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -535,8 +539,13 @@ fun LockScreenCard(
             depthSubject = depthSubject, showDepth = true) {
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 LockScreenWallpaper(wallpaper, Modifier.fillMaxSize(), live = false)
+                val lockscreenWeather = rememberLockscreenWeather()
+                val fallbackWeather by Keys.CUSTOM_CLOCK_WEATHER.state()
+                val embeddedWeather = if (clock.face == 0) fallbackWeather
+                    else clock.tuning?.weather ?: fallbackWeather
                 if (clock.face > 0 || dynamicClock) {
-                    CustomClockLayer(clock, wallpaper = wallpaper, onBottomChanged = { clockBottom = it })
+                    CustomClockLayer(clock, wallpaper = wallpaper, onBottomChanged = { clockBottom = it },
+                        lockscreenWeather = lockscreenWeather.takeIf { embeddedWeather })
                 } else {
                     val clockHeight = maxHeight * if (clock.small) 0.06f else 0.24f
                     val dateSize = (maxWidth.value * 0.055f).sp
@@ -556,11 +565,14 @@ fun LockScreenCard(
                         ClockText(clock, clockHeight, fixedTime = fixedTime, onLight = onLight)
                     }
                 }
-                DepthWallpaperLayer(wallpaper, presetSettings)
+                val weatherBottom = WeatherWallpaperLayer(clockBottom?.layoutBottom,
+                    lockscreenWeather, embeddedWeather)
                 ExtraInfoSettingsProvider(extraInfo) {
+                    val legacyBottom = if (showExtraInfo) DeviceInfoWallpaperLayer(weatherBottom)
+                        else weatherBottom
+                    DepthWallpaperLayer(wallpaper, presetSettings)
                     val infoBottom = if (showExtraInfo)
-                        ExtraInfoWallpaperLayer(clockBottom?.layoutBottom, wallpaper)
-                        else clockBottom?.layoutBottom
+                        ExtraInfoWallpaperLayer(legacyBottom, wallpaper) else legacyBottom
                     AppWidgetWallpaperLayer(infoBottom, clockBottom)
                     if (showExtraInfo) IndependentInfoWallpaperLayer(wallpaper,
                         small = clock.small && (dynamicClock || clock.face == 0))

@@ -26,6 +26,8 @@ class GalleryEffectService : WallpaperService() {
     override fun onCreateEngine(): Engine = EffectEngine()
 
     private inner class EffectEngine : Engine() {
+        override fun shouldZoomOutWallpaper(): Boolean = true
+
         private val thread = HandlerThread("GalleryEffect").apply { start() }
         private val handler = Handler(thread.looper)
         private val renderer = GalleryEffectRenderer(this@GalleryEffectService)

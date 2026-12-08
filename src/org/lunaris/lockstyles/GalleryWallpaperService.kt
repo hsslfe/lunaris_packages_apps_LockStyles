@@ -19,6 +19,8 @@ class GalleryWallpaperService : WallpaperService() {
     override fun onCreateEngine(): Engine = GalleryEngine()
 
     private inner class GalleryEngine : Engine() {
+        override fun shouldZoomOutWallpaper(): Boolean = true
+
         private val thread = HandlerThread("GalleryWallpaper").apply { start() }
         private val handler = Handler(thread.looper)
         private val store = GalleryStore.get(this@GalleryWallpaperService)

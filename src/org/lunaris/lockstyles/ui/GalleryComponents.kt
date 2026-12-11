@@ -573,12 +573,12 @@ fun LockScreenCard(
                 ExtraInfoSettingsProvider(extraInfo) {
                     val legacyBottom = if (showExtraInfo) DeviceInfoWallpaperLayer(weatherBottom)
                         else weatherBottom
-                    DepthWallpaperLayer(wallpaper, presetSettings)
                     val infoBottom = if (showExtraInfo)
                         ExtraInfoWallpaperLayer(legacyBottom, wallpaper) else legacyBottom
                     AppWidgetWallpaperLayer(infoBottom, clockBottom)
                     if (showExtraInfo) IndependentInfoWallpaperLayer(wallpaper,
                         small = clock.small && (dynamicClock || clock.face == 0))
+                    DepthWallpaperLayer(wallpaper, presetSettings)
                 }
             }
         }

@@ -361,7 +361,7 @@ private fun CustomiseContent(
                     Box(Modifier.fillMaxSize()) {
                         if (stateClock.face > 0 || previewDynamic) {
                             CustomClockLayer(stateClock, tuning = previewTuning, wallpaper = wallpaper,
-                                onBottomChanged = reportBottom, dozing = showAod)
+                                onBottomChanged = reportBottom, dozing = showAod, immediatePreview = true)
                             Box(Modifier.fillMaxWidth().fillMaxHeight(0.3f)
                                 .semantics { contentDescription = editClockLabel }
                                 .clickable(onClickLabel = editClockLabel) { openPanel(CustomizerTab.CLOCK) })

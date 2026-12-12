@@ -8,6 +8,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.VectorConverter
@@ -135,6 +136,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
@@ -147,10 +149,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.min
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import org.lunaris.lockstyles.CustomClocks
 import org.lunaris.lockstyles.GalleryRenderer
 import org.lunaris.lockstyles.GalleryStore
@@ -208,6 +213,7 @@ internal fun SwitcherScreen(
     morph: CardMorph,
 ) {
     val aspect = CustomClocks.geometry(LocalContext.current).aspect
+    val view = LocalView.current
     var changes by remember { mutableIntStateOf(0) }
     DisposableEffect(store) {
         val listener: () -> Unit = { changes++ }
@@ -235,6 +241,12 @@ internal fun SwitcherScreen(
     val cardAnchor = remember { CardAnchor() }
     var zooming by remember { mutableStateOf<LockScreen?>(null) }
 
+    var entering by remember { mutableStateOf(zoomIn) }
+    val transitioning = entering || zooming != null
+    val entryMotion = remember {
+        tween<Float>(durationMillis = 420, easing = CubicBezierEasing(0.2f, 0f, 0f, 1f))
+    }
+
     var editing by remember { mutableStateOf(false) }
     val draft = remember { mutableStateListOf<LockScreen>() }
     var draftHidden by remember { mutableStateOf(emptySet<String>()) }
@@ -249,14 +261,19 @@ internal fun SwitcherScreen(
     val fastEffects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     val settled by remember {
         derivedStateOf {
-            zoom.value == 0f && zooming == null && !editing && !morph.active &&
+            !entering && zoom.value == 0f && zooming == null && !editing && !morph.active &&
                 pendingDelete == null && removingId == null
         }
     }
     val hasCardBounds by remember { derivedStateOf { cardBounds != null } }
 
     fun interactive() = settled && !pager.isScrollInProgress
-    fun chrome() = (1f - zoom.value).coerceIn(0f, 1f)
+    fun chrome(): Float {
+        val reveal = (1f - zoom.value).coerceIn(0f, 1f)
+        if (!entering) return reveal
+        val fraction = ((reveal - 0.25f) / 0.75f).coerceIn(0f, 1f)
+        return fraction * fraction * (3f - 2f * fraction)
+    }
 
     LaunchedEffect(scrollToId, carousel) {
         val index = carousel.indexOfFirst { it.id == scrollToId }
@@ -305,8 +322,35 @@ internal fun SwitcherScreen(
         if (hasCardBounds) morph.arrive(pose())
     }
 
-    LaunchedEffect(hasCardBounds) {
-        if (hasCardBounds && zoom.value > 0f && zooming == null) zoom.animateTo(0f, spring)
+    LaunchedEffect(lockScreens.isEmpty(), hasCardBounds) {
+        if (lockScreens.isEmpty()) {
+            zoom.snapTo(0f)
+            entering = false
+        } else if (entering && hasCardBounds) {
+            // Submit the full-size preview before moving it. Layout readiness alone
+            // does not mean the first frame has reached the rendering pipeline.
+            if (view.isHardwareAccelerated && view.isAttachedToWindow) {
+                withTimeoutOrNull(250L) {
+                    suspendCancellableCoroutine<Unit> { continuation ->
+                        val observer = view.viewTreeObserver
+                        val callback = Runnable {
+                            if (continuation.isActive) continuation.resume(Unit)
+                        }
+                        if (observer.isAlive) {
+                            observer.registerFrameCommitCallback(callback)
+                            continuation.invokeOnCancellation {
+                                if (observer.isAlive) observer.unregisterFrameCommitCallback(callback)
+                            }
+                            view.postInvalidateOnAnimation()
+                        } else {
+                            continuation.resume(Unit)
+                        }
+                    }
+                }
+            }
+            zoom.animateTo(0f, entryMotion)
+            entering = false
+        }
     }
 
     LaunchedEffect(version) {
@@ -536,7 +580,7 @@ internal fun SwitcherScreen(
                                             .padding(CardFrame),
                                     ) {
                                         Box(Modifier.graphicsLayer {
-                                            alpha = if (isCurrent && zoom.value > 0f) 0f
+                                            alpha = if (isCurrent && transitioning) 0f
                                             else if (isCurrent) 1f else chrome()
                                         }) {
                                             if (isLive) {
@@ -710,7 +754,7 @@ internal fun SwitcherScreen(
             ZoomingCard(
                 progress = { zoom.value },
                 bounds = { cardBounds },
-                moving = { zooming ?: carousel.getOrNull(pager.currentPage) },
+                moving = { if (transitioning) zooming ?: carousel.getOrNull(pager.currentPage) else null },
                 fullWidth = fullWidth,
                 fullHeight = fullHeight,
             )
@@ -764,7 +808,7 @@ private fun ZoomingCard(
     fullHeight: Float,
 ) {
     val t = progress().coerceIn(0f, 1f)
-    val lockScreen = if (t > 0f) moving() else null
+    val lockScreen = moving()
     if (lockScreen != null) {
         val card = bounds() ?: Rect(0f, 0f, fullWidth, fullHeight)
         val left = card.left * (1 - t)

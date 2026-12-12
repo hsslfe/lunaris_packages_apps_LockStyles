@@ -290,7 +290,6 @@ private fun CustomiseContent(
     androidx.activity.compose.BackHandler(enabled = panelOpen && !fullScreen) { panelOpen = false }
     ImmersiveEffect(fullScreen)
     var askHome by remember { mutableStateOf(false) }
-    var clockBottom by remember(clock.face, clock.small) { mutableStateOf<ClockPreviewBounds?>(null) }
     if (showDynamicClock) {
         DynamicClockScreen(dynamicClock, wallpaper, initial.id, allowPhotoPicking,
             onCancel = { showDynamicClock = false }, onSave = {
@@ -348,6 +347,13 @@ private fun CustomiseContent(
                     else -> clock
                 }
                 val previewClock = previewClockFor(showSmall)
+                val lockscreenWeather = rememberLockscreenWeather()
+                val fallbackWeather by Keys.CUSTOM_CLOCK_WEATHER.state()
+                val selectedTuning = if (previewDynamic) previewClock.tuning ?: tuning else tuning
+                val embeddedWeather = if (previewClock.face == 0) fallbackWeather
+                    else selectedTuning.weather
+                val (clockBottom, onClockBottomChanged) = rememberClockPreviewBounds(
+                    previewClock, selectedTuning, previewDynamic, embeddedWeather && !showAod)
                 Crossfade(
                     targetState = showSmall,
                     modifier = Modifier.fillMaxSize(),
@@ -357,11 +363,14 @@ private fun CustomiseContent(
                 ) { small ->
                     val stateClock = previewClockFor(small)
                     val previewTuning = if (previewDynamic) stateClock.tuning ?: tuning else tuning
-                    val reportBottom: (ClockPreviewBounds) -> Unit = { if (small == showSmall) clockBottom = it }
+                    val reportBottom: (ClockPreviewBounds) -> Unit = { if (small == showSmall) onClockBottomChanged(it) }
                     Box(Modifier.fillMaxSize()) {
                         if (stateClock.face > 0 || previewDynamic) {
                             CustomClockLayer(stateClock, tuning = previewTuning, wallpaper = wallpaper,
-                                onBottomChanged = reportBottom, dozing = showAod, immediatePreview = true)
+                                onBottomChanged = reportBottom, dozing = showAod, immediatePreview = true,
+                                lockscreenWeather = lockscreenWeather.takeIf {
+                                    !showAod && (if (stateClock.face == 0) fallbackWeather else previewTuning.weather)
+                                })
                             Box(Modifier.fillMaxWidth().fillMaxHeight(0.3f)
                                 .semantics { contentDescription = editClockLabel }
                                 .clickable(onClickLabel = editClockLabel) { openPanel(CustomizerTab.CLOCK) })
@@ -397,13 +406,17 @@ private fun CustomiseContent(
                     }
                 }
 
+                val shownBottom = animatedClockBounds(clockBottom, showSmall)
+                var legacyBottom = shownBottom?.layoutBottom
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - aodProgress }) {
+                    val weatherBottom = WeatherWallpaperLayer(shownBottom?.layoutBottom,
+                        lockscreenWeather, embeddedWeather)
+                    legacyBottom = DeviceInfoWallpaperLayer(weatherBottom)
                     DepthWallpaperLayer(wallpaper, initial.settings)
                 }
-                val shownBottom = animatedClockBounds(clockBottom, showSmall)
                 var extraInfoBottom: Float? = null
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - aodProgress }) {
-                    val computedBottom = ExtraInfoWallpaperLayer(shownBottom?.layoutBottom, wallpaper)
+                    val computedBottom = ExtraInfoWallpaperLayer(legacyBottom, wallpaper)
                     extraInfoBottom = computedBottom
                     AppWidgetWallpaperLayer(computedBottom, shownBottom)
                     IndependentInfoWallpaperLayer(wallpaper, fullScreen && !showAod,

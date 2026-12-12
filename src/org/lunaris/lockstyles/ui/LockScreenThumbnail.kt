@@ -275,7 +275,7 @@ internal fun LockScreenThumbnail(
                 if (image != null) rendering = false
             }
         }
-        if (looked && fade.value < 1f) {
+        if (looked && !rendering && fade.value < 1f) {
             Box(Modifier.fillMaxSize().clip(shape)
                 .background(MaterialTheme.colorScheme.surfaceContainerHigh))
         }
@@ -373,20 +373,15 @@ internal fun ThumbnailCapturer(
 }
 
 @Composable
-internal fun ThumbnailCover(lockScreen: LockScreen, corner: Dp, modifier: Modifier) {
-    val cover = remember(lockScreen) { LockScreenThumbnails.latest(lockScreen) }
+internal fun ThumbnailCover(lockScreen: LockScreen, modifier: Modifier) {
+    val cover = remember(lockScreen) { LockScreenThumbnails.latest(lockScreen) } ?: return
     val alpha = remember(lockScreen) { Animatable(1f) }
     LaunchedEffect(lockScreen) {
-        delay(if (cover != null) COVER_HOLD_MS else PLACEHOLDER_HOLD_MS)
+        delay(COVER_HOLD_MS)
         alpha.animateTo(0f, tween(FADE_MS))
     }
     if (alpha.value > 0f) {
-        val layered = modifier.graphicsLayer { this.alpha = alpha.value }
-        if (cover != null) {
-            Image(cover.bitmap, null, layered, contentScale = ContentScale.FillBounds)
-        } else {
-            Box(layered.clip(RoundedCornerShape(corner))
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh))
-        }
+        Image(cover.bitmap, null, modifier.graphicsLayer { this.alpha = alpha.value },
+            contentScale = ContentScale.FillBounds)
     }
 }

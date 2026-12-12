@@ -5,12 +5,18 @@
 package org.lunaris.lockstyles.ui
 
 import android.app.WallpaperManager
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.mutableIntStateOf
+import android.os.PowerManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Paint
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.util.LruCache
@@ -90,6 +96,82 @@ internal class DepthPreviewMotion(context: Context) {
     }
 }
 
+// The switcher card, zooming copy and editor all represent the same installed
+// depth wallpaper. Share its motion state across those composition boundaries.
+private class GalleryDepthMotion(context: Context) {
+    val driver = DepthPreviewMotion(context)
+    var consumers by mutableIntStateOf(0)
+        private set
+
+    fun acquire() { consumers++ }
+    fun release() { consumers-- }
+}
+
+private val LocalGalleryDepthMotion = staticCompositionLocalOf<GalleryDepthMotion?> { null }
+
+@Composable
+internal fun GalleryPreviewScope(cache: GalleryPreviewCache, content: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val shared = remember(context) { GalleryDepthMotion(context) }
+    val sensitivity by Keys.DEPTH_SPATIAL_SENSITIVITY.state()
+    SideEffect { shared.driver.motion.setSensitivity(sensitivity) }
+    BindDepthMotion(shared.driver, shared.consumers > 0)
+    CompositionLocalProvider(
+        LocalGalleryPreviewCache provides cache,
+        LocalGalleryDepthMotion provides shared,
+        content = content,
+    )
+}
+
+/** Keep one sensor listener for the shared scene and stop it as soon as it is no longer visible. */
+@Composable
+private fun BindDepthMotion(driver: DepthPreviewMotion, moving: Boolean) {
+    val context = LocalContext.current
+    val lifecycle = rememberWidgetLifecycle()
+    val power = remember(context) { context.getSystemService(PowerManager::class.java) }
+    val wantsMotion by rememberUpdatedState(moving)
+
+    fun refresh(animate: Boolean) {
+        driver.motion.setActive(
+            wantsMotion && power?.isInteractive == true &&
+                lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+            animate,
+        )
+    }
+
+    DisposableEffect(driver, lifecycle, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refresh(false)
+            else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP)
+                driver.motion.setActive(false, false)
+        }
+        val screen = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == Intent.ACTION_SCREEN_OFF) driver.motion.setActive(false, false)
+                else refresh(false)
+            }
+        }
+        lifecycle.addObserver(observer)
+        context.registerReceiver(screen, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }, Context.RECEIVER_NOT_EXPORTED)
+        onDispose {
+            context.unregisterReceiver(screen)
+            lifecycle.removeObserver(observer)
+            driver.motion.destroy()
+        }
+    }
+    LaunchedEffect(driver, lifecycle, moving) {
+        // The outgoing preview may release just before the incoming preview
+        // acquires. Do not reset the spatial zoom during that single frame.
+        if (!moving) withFrameNanos { }
+        // The gallery transition already animates the scene. Start at full
+        // spatial overscan instead of adding a second, tilt-attenuating ramp.
+        refresh(false)
+    }
+}
+
 internal data class PreparedDepthScene(val scene: SpatialWallpaperScene, val offsetX: Int, val offsetY: Int)
 internal class DepthPreviewSession(
     val geometry: ClockPreviewGeometry,
@@ -97,6 +179,7 @@ internal class DepthPreviewSession(
     val prepared: PreparedDepthScene?,
     val foreground: SpatialWallpaperDrawable,
     val background: SpatialWallpaperDrawable?,
+    val appliedPhoto: Bitmap?,
     val isLive: Boolean,
     val cached: Boolean,
 )
@@ -193,33 +276,33 @@ internal fun rememberDepthPreview(
     val offsetX by Keys.DEPTH_OFFSET_X.state()
     val offsetY by Keys.DEPTH_OFFSET_Y.state()
     val geometry = CustomClocks.geometry(context)
-    val revision = remember(subjectPath, livePath) { File(subjectPath).lastModified() }
-    val cachedBitmap = remember(subjectPath, revision, geometry.screenWidth, geometry.screenHeight) {
-        DepthSubjectBitmapCache.get(subjectPath, revision, geometry.screenWidth, geometry.screenHeight)
+    // Share aligned bitmap assets between the moving card and the editor,
+    // while retaining the prepared spatial scene and saved-subject support.
+    val cache = LocalGalleryPreviewCache.current
+    val assetKey = depthPreviewKey(context, subjectPath, geometry,
+        isLiveSubject && (wallpaper == null || !wallpaper.kind.live))
+    val revision = assetKey.revision
+    val cachedBitmap = remember(assetKey) {
+        if (assetKey.flag == 0) DepthSubjectBitmapCache.get(subjectPath, revision,
+            geometry.screenWidth, geometry.screenHeight) else null
     }
-    val raw by key(subjectPath, revision, geometry.screenWidth, geometry.screenHeight) {
-        produceState<Bitmap?>(cachedBitmap) {
-            if (value != null) return@produceState
-            val decoded = withContext(Dispatchers.IO) {
-                runCatching {
-                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeFile(subjectPath, options)
-                    var sample = 1
-                    while (options.outWidth / (sample * 2) >= geometry.screenWidth &&
-                        options.outHeight / (sample * 2) >= geometry.screenHeight) sample *= 2
-                    options.inSampleSize = sample
-                    options.inJustDecodeBounds = false
-                    options.inPreferredConfig = Bitmap.Config.ARGB_8888
-                    BitmapFactory.decodeFile(subjectPath, options)
-                }.getOrNull()
+    val cachedAssets = remember(assetKey, cache) {
+        cache?.get(assetKey) ?: cachedBitmap?.let { PreviewBitmaps(null, it) }
+    }
+    val assets by key(assetKey, cache) {
+        produceState<PreviewBitmaps?>(cachedAssets) {
+            if (value == null) {
+                val loaded = withContext(Dispatchers.IO) { loadDepthPreview(context, assetKey, cache) }
+                loaded.foreground?.let {
+                    if (assetKey.flag == 0) DepthSubjectBitmapCache.put(subjectPath, revision,
+                        geometry.screenWidth, geometry.screenHeight, it)
+                }
+                value = loaded
             }
-            if (decoded != null) {
-                DepthSubjectBitmapCache.put(subjectPath, revision, geometry.screenWidth,
-                    geometry.screenHeight, decoded)
-            }
-            value = decoded
         }
     }
+    val raw = assets?.foreground
+    val appliedPhoto = assets?.background
     val wm = remember(context) { WallpaperManager.getInstance(context) }
     val wallpaperId = remember(wm, isLiveSubject, spatial, subjectPath, revision) {
         if (!isLiveSubject || !spatial) 0
@@ -241,39 +324,21 @@ internal fun rememberDepthPreview(
             }
         }
     }
-    val driver = remember(context, subjectPath) { DepthPreviewMotion(context) }
-    val lifecycle = rememberWidgetLifecycle()
+    val shared = LocalGalleryDepthMotion.current
     val moving = spatial && prepared != null && raw != null
-    SideEffect { driver.motion.setSensitivity(sensitivity) }
-    DisposableEffect(driver) { onDispose { driver.motion.destroy() } }
-    DisposableEffect(driver, lifecycle, moving) {
-        fun refresh(animate: Boolean) {
-            driver.motion.setActive(moving && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED), animate)
+    val driver = if (shared != null) {
+        DisposableEffect(shared, moving) {
+            if (moving) shared.acquire()
+            onDispose { if (moving) shared.release() }
         }
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) refresh(true)
-            else if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP)
-                driver.motion.setActive(false, false)
-        }
-        val screen = object : BroadcastReceiver() {
-            override fun onReceive(context: Context?, intent: Intent?) {
-                if (intent?.action == Intent.ACTION_SCREEN_OFF) driver.motion.setActive(false, false)
-                else refresh(true)
-            }
-        }
-        lifecycle.addObserver(observer)
-        context.registerReceiver(screen, IntentFilter().apply {
-            addAction(Intent.ACTION_SCREEN_OFF)
-            addAction(Intent.ACTION_SCREEN_ON)
-        }, Context.RECEIVER_NOT_EXPORTED)
-        refresh(true)
-        onDispose {
-            context.unregisterReceiver(screen)
-            lifecycle.removeObserver(observer)
-            driver.motion.setActive(false, false)
-        }
+        shared.driver
+    } else {
+        val local = remember(context, subjectPath) { DepthPreviewMotion(context) }
+        SideEffect { local.motion.setSensitivity(sensitivity) }
+        BindDepthMotion(local, moving)
+        local
     }
-    return remember(raw, prepared, driver, geometry, isLiveSubject, cachedBitmap) {
+    return remember(raw, prepared, driver, geometry, isLiveSubject, cachedAssets, appliedPhoto) {
         val bitmap = raw ?: return@remember null
         val scene = prepared?.scene
         val foreground = SpatialWallpaperDrawable(bitmap, scene?.subjectDepth,
@@ -283,8 +348,8 @@ internal fun rememberDepthPreview(
                 setSubjectUnderlay(bitmap, it.subjectDepth, it.depthWidth, it.depthHeight)
             }
         }
-        DepthPreviewSession(geometry, driver, prepared, foreground, background,
-            isLive = isLiveSubject, cached = cachedBitmap != null)
+        DepthPreviewSession(geometry, driver, prepared, foreground, background, appliedPhoto,
+            isLive = isLiveSubject, cached = cachedAssets?.foreground != null)
     }
 }
 
@@ -295,9 +360,50 @@ internal fun DepthPreviewProvider(wallpaper: GalleryWallpaper?, enabled: Boolean
     CompositionLocalProvider(LocalDepthPreview provides session, content = content)
 }
 
+internal fun Modifier.depthTransform(
+    geometry: ClockPreviewGeometry,
+    session: DepthPreviewSession?,
+): Modifier = graphicsLayer {
+    // Match the same geometry and centered overscan in both preview layers.
+    // SpatialWallpaperDrawable already applies depth tilt and subject offsets.
+    val frame = session?.geometry ?: geometry
+    val pivotX = frame.wallpaperPivotX / frame.screenWidth
+    val pivotY = frame.wallpaperPivotY / frame.screenHeight
+    transformOrigin = TransformOrigin(pivotX, pivotY)
+    val driver = session?.takeIf { it.prepared != null }?.driver
+    val spatialScale = driver?.scale ?: 1f
+    scaleX = frame.wallpaperScale * spatialScale
+    scaleY = scaleX
+    val compensation = frame.wallpaperScale * (1f - spatialScale)
+    translationX = compensation * size.width * (0.5f - pivotX)
+    translationY = compensation * size.height * (0.5f - pivotY)
+}
+
 @Composable
-internal fun depthPreviewScale(wallpaper: GalleryWallpaper? = null): Float =
-    LocalDepthPreview.current?.driver?.scale ?: 1f
+internal fun AppliedDepthPhoto(bitmap: Bitmap, modifier: Modifier) {
+    val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
+    val matrix = remember { Matrix() }
+    Canvas(modifier) {
+        // Match FadeBottomDrawable's cover transform exactly. An integer
+        // source crop shifts or stretches the photo relative to its cutout.
+        val scale = maxOf(size.width / bitmap.width, size.height / bitmap.height)
+        matrix.setScale(scale, scale)
+        matrix.postTranslate(
+            (size.width - bitmap.width * scale) / 2f,
+            (size.height - bitmap.height * scale) / 2f,
+        )
+        drawIntoCanvas {
+            val canvas = it.nativeCanvas
+            val saved = canvas.save()
+            canvas.clipRect(0f, 0f, size.width, size.height)
+            try {
+                canvas.drawBitmap(bitmap, matrix, paint)
+            } finally {
+                canvas.restoreToCount(saved)
+            }
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -325,11 +431,7 @@ internal fun DepthWallpaperLayer(
     LaunchedEffect(session.foreground) {
         if (appear.value < 1f) appear.animateTo(1f, appearSpec)
     }
-    Canvas(Modifier.fillMaxSize().graphicsLayer {
-        transformOrigin = TransformOrigin(geometry.wallpaperPivotX / geometry.screenWidth,
-            geometry.wallpaperPivotY / geometry.screenHeight)
-        scaleX = geometry.wallpaperScale * session.driver.scale
-        scaleY = geometry.wallpaperScale * session.driver.scale
+    Canvas(Modifier.fillMaxSize().depthTransform(geometry, session).graphicsLayer {
         alpha = appear.value
     }) {
         val drawable = session.foreground
@@ -341,7 +443,8 @@ internal fun DepthWallpaperLayer(
         drawable.setBottomInsetPx((inset.coerceAtLeast(0) * geometry.density).roundToInt())
         drawable.setFadeCurveExponent(0.2f + curve.coerceIn(0, 100) / 100f * 0.8f)
         drawable.alpha = (opacity.coerceIn(0, 100) * 2.55f).roundToInt().coerceIn(0, 255)
-        drawable.setTilt(session.driver.horizontal, session.driver.vertical)
+        drawable.setTilt(if (session.prepared != null) session.driver.horizontal else 0f,
+            if (session.prepared != null) session.driver.vertical else 0f)
         drawIntoCanvas { drawable.draw(it.nativeCanvas) }
     }
 }
@@ -359,7 +462,8 @@ internal fun DepthWallpaperBackground(modifier: Modifier) {
             setDepthOffset((offsetX - (session.prepared?.offsetX ?: offsetX)) * session.geometry.density / size.width,
                 (offsetY - (session.prepared?.offsetY ?: offsetY)) * session.geometry.density / size.height)
         }
-        drawable.setTilt(session.driver.horizontal, session.driver.vertical)
+        drawable.setTilt(if (session.prepared != null) session.driver.horizontal else 0f,
+            if (session.prepared != null) session.driver.vertical else 0f)
         drawIntoCanvas { drawable.draw(it.nativeCanvas) }
     }
 }
@@ -396,13 +500,10 @@ internal fun DepthWallpaperPreview() {
             .clip(MaterialTheme.shapes.extraLarge).background(Color.Black)) {
             LockScreenPreviewLayout(Modifier.fillMaxSize(), showDepth = true) {
                 val session = LocalDepthPreview.current
-                val background = Modifier.fillMaxSize().graphicsLayer {
-                    transformOrigin = TransformOrigin(geometry.wallpaperPivotX / geometry.screenWidth,
-                        geometry.wallpaperPivotY / geometry.screenHeight)
-                    scaleX = geometry.wallpaperScale * (session?.driver?.scale ?: 1f)
-                    scaleY = geometry.wallpaperScale * (session?.driver?.scale ?: 1f)
-                }
+                val background = Modifier.fillMaxSize().depthTransform(geometry, session)
+                val appliedPhoto = session?.appliedPhoto
                 if (session?.background != null) DepthWallpaperBackground(background)
+                else if (appliedPhoto != null) AppliedDepthPhoto(appliedPhoto, background)
                 else bitmap?.let { Image(it.asImageBitmap(), null, background, contentScale = ContentScale.Crop) }
                 if (geometry.wallpaperDimAmount > 0f)
                     Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = geometry.wallpaperDimAmount)))

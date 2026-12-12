@@ -178,6 +178,7 @@ internal class DepthPreviewSession(
     val geometry: ClockPreviewGeometry,
     val driver: DepthPreviewMotion,
     val prepared: PreparedDepthScene?,
+    val subjectBitmap: Bitmap,
     val foreground: SpatialWallpaperDrawable,
     val background: SpatialWallpaperDrawable?,
     val appliedPhoto: Bitmap?,
@@ -349,7 +350,7 @@ internal fun rememberDepthPreview(
                 setSubjectUnderlay(bitmap, it.subjectDepth, it.depthWidth, it.depthHeight)
             }
         }
-        DepthPreviewSession(geometry, driver, prepared, foreground, background, appliedPhoto,
+        DepthPreviewSession(geometry, driver, prepared, bitmap, foreground, background, appliedPhoto,
             isLive = isLiveSubject, cached = cachedAssets?.foreground != null)
     }
 }
@@ -427,9 +428,9 @@ internal fun DepthWallpaperLayer(
     val fade = saved?.int(Keys.DEPTH_BOTTOM_FADE) ?: liveFade
     val inset = saved?.int(Keys.DEPTH_BOTTOM_INSET) ?: liveInset
     val curve = saved?.int(Keys.DEPTH_FADE_CURVE) ?: liveCurve
-    val appear = remember(session.foreground) { Animatable(if (session.cached) 1f else 0f) }
+    val appear = remember(session.subjectBitmap) { Animatable(if (session.cached) 1f else 0f) }
     val appearSpec = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
-    LaunchedEffect(session.foreground) {
+    LaunchedEffect(appear) {
         if (appear.value < 1f) appear.animateTo(1f, appearSpec)
     }
     Canvas(Modifier.fillMaxSize().depthTransform(geometry, session).graphicsLayer {

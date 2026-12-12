@@ -623,7 +623,7 @@ fun SwitcherScreen(
                                                     },
                                                 )
                                                 CaptureThumbnail(lockScreen, layer)
-                                                ThumbnailCover(lockScreen, CardCorner, Modifier.size(cardWidth, cardHeight))
+                                                ThumbnailCover(lockScreen, Modifier.size(cardWidth, cardHeight))
                                             } else {
                                                 LockScreenThumbnail(
                                                     lockScreen = lockScreen,

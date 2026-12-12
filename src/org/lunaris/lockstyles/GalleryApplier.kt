@@ -54,19 +54,22 @@ object GalleryApplier {
         val live = ComponentName(context, GalleryWallpaperService::class.java)
         val wantsDepth = wallpaper.wantsDepth
         val savedSubject = lockScreen.depthSubject?.takeIf { wantsDepth && it.matches(context, wallpaper) }
-        // The extractor treats any live home wallpaper as a signal to read its device-protected
-        // snapshot instead of the lock wallpaper. Keep the component so KEEP can be restored
-        // after we briefly make the home wallpaper static for extraction.
-        val keptHomeLive = if (wantsDepth && savedSubject == null && lockScreen.home == HomeStyle.KEEP) {
-            wm.wallpaperInfo?.component
-        } else null
+        val current = store.lockScreens.firstOrNull { it.id == store.currentId }
+        val depthOnly = current != null && current.id == lockScreen.id &&
+            current.home == lockScreen.home && wallpaper.supportsDepth &&
+            current.wallpaper.depth != wallpaper.depth &&
+            current.wallpaper.copy(depth = wallpaper.depth) == wallpaper &&
+            isStaticLock(wm)
         var depthReady = false
         try {
             // Stop the previous subject appearing over a different wallpaper while extracting.
             Settings.System.putInt(context.contentResolver, DEPTH_ENABLED, 0)
             Settings.System.putInt(context.contentResolver, DEPTH_AUTO_SUBJECT, 0)
             Settings.System.putString(context.contentResolver, DEPTH_SUBJECT, null)
-            if (lockScreen.home == HomeStyle.KEEP) {
+            if (depthOnly) {
+                // Keep the installed wallpaper crop and zoom when only depth changes.
+                // The lock-first extractor runs below, or reuses the saved subject.
+            } else if (lockScreen.home == HomeStyle.KEEP) {
                 // The user chose Skip: update only the lock screen and leave the
                 // wallpaper already assigned to the home screen untouched.
                 if (wallpaper.kind.live) {
@@ -74,15 +77,8 @@ object GalleryApplier {
                     check(wm.setWallpaperComponentWithFlags(live, WallpaperManager.FLAG_LOCK))
                 } else {
                     store.setLiveWallpaper(lock = true, wallpaper = null)
-                    val photo = GalleryRenderer.toBitmap(context, wallpaper, w, h)
-                    try {
-                        val flags = if (keptHomeLive != null) {
-                            WallpaperManager.FLAG_SYSTEM or WallpaperManager.FLAG_LOCK
-                        } else WallpaperManager.FLAG_LOCK
-                        check(wm.setBitmap(photo, null, true, flags) != 0)
-                    } finally {
-                        photo.recycle()
-                    }
+                    setBitmap(wm, GalleryRenderer.toBitmap(context, wallpaper, w, h),
+                        WallpaperManager.FLAG_LOCK)
                 }
             } else if (lockScreen.home == HomeStyle.PAIR) {
                 store.setLiveWallpaper(lock = false, wallpaper = null)
@@ -114,17 +110,12 @@ object GalleryApplier {
                 store.setLiveWallpaper(lock = true, wallpaper = previousLiveLock)
                 store.setLiveWallpaper(lock = false, wallpaper = previousLiveHome)
             }.onFailure { Log.w(TAG, "Could not restore the live wallpaper configuration", it) }
-            restoreKeptHome(wm, keptHomeLive)
             Log.e(TAG, "Could not set the wallpaper", e)
             return Result.FAILED
         }
         if (wantsDepth) {
-            try {
-                depthReady = if (savedSubject != null) DepthSubjects.publish(context, savedSubject)
-                    else waitForStaticHome(wm) && extractSubject(context)
-            } finally {
-                restoreKeptHome(wm, keptHomeLive)
-            }
+            depthReady = if (savedSubject != null) DepthSubjects.publish(context, savedSubject)
+                else waitForStaticLock(wm) && extractSubject(context)
         }
         Settings.System.putInt(context.contentResolver, DEPTH_ENABLED, if (depthReady) 1 else 0)
         Settings.System.putInt(context.contentResolver, DEPTH_AUTO_SUBJECT,
@@ -155,23 +146,21 @@ object GalleryApplier {
         return false
     }
 
-    /** Wait until the subject extractor will select the lock wallpaper rather than live storage. */
-    private fun waitForStaticHome(wm: WallpaperManager): Boolean {
-        val deadline = SystemClock.uptimeMillis() + WALLPAPER_STATE_TIMEOUT_MS
-        while (SystemClock.uptimeMillis() < deadline) {
-            if (wm.wallpaperInfo == null) return true
-            SystemClock.sleep(50)
-        }
-        val staticHome = wm.wallpaperInfo == null
-        if (!staticHome) Log.w(TAG, "Timed out waiting for a static home wallpaper")
-        return staticHome
+    private fun isStaticLock(wm: WallpaperManager): Boolean {
+        val which = if (wm.getWallpaperId(WallpaperManager.FLAG_LOCK) > 0)
+            WallpaperManager.FLAG_LOCK else WallpaperManager.FLAG_SYSTEM
+        return wm.getWallpaperInfo(which) == null
     }
 
-    private fun restoreKeptHome(wm: WallpaperManager, component: ComponentName?) {
-        component ?: return
-        runCatching {
-            wm.setWallpaperComponentWithFlags(component, WallpaperManager.FLAG_SYSTEM)
-        }.onFailure { Log.w(TAG, "Could not restore the kept home wallpaper", it) }
+    private fun waitForStaticLock(wm: WallpaperManager): Boolean {
+        val deadline = SystemClock.uptimeMillis() + WALLPAPER_STATE_TIMEOUT_MS
+        while (SystemClock.uptimeMillis() < deadline) {
+            if (isStaticLock(wm)) return true
+            SystemClock.sleep(50)
+        }
+        val ready = isStaticLock(wm)
+        if (!ready) Log.w(TAG, "Timed out waiting for a static lock wallpaper")
+        return ready
     }
 
     fun homeBitmap(context: Context, lockScreen: LockScreen, w: Int, h: Int): Bitmap =

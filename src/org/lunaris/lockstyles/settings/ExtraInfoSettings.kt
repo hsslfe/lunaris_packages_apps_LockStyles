@@ -52,6 +52,7 @@ data class ExtraInfoSettings(private val values: Map<String, String?> = emptyMap
                 Keys.WIDGETS_CUSTOM_COLOR,
                 Keys.WIDGETS_TRANSPARENCY,
                 Keys.INFO_BEHIND_DEPTH,
+                Keys.TWO_ROW_BEHIND_DEPTH,
                 Keys.INDEPENDENT_BEHIND_DEPTH,
                 Keys.REGULAR_BEHIND_DEPTH,
                 Keys.APP_BEHIND_DEPTH,
@@ -67,7 +68,11 @@ data class ExtraInfoSettings(private val values: Map<String, String?> = emptyMap
         fun fromJson(json: JSONObject) =
             ExtraInfoSettings(
                 SETTINGS.associate {
-                        it.key to if (json.isNull(it.key)) null else json.optString(it.key)
+                        // Presets saved before the split used one switch for both layouts.
+                        val key = if (it == Keys.TWO_ROW_BEHIND_DEPTH && !json.has(it.key)) {
+                            Keys.INFO_BEHIND_DEPTH.key
+                        } else it.key
+                        it.key to if (json.isNull(key)) null else json.optString(key)
                     }
                     .filterValues { it != null }
             )

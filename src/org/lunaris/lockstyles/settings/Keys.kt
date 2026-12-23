@@ -57,6 +57,7 @@ object Keys {
 
     // Widgets
     val INFO_BEHIND_DEPTH = Bool(SYSTEM, "lockscreen_info_widgets_behind_depth", true)
+    val TWO_ROW_BEHIND_DEPTH = Bool(SYSTEM, "lockscreen_two_row_widgets_behind_depth", true)
     val INDEPENDENT_BEHIND_DEPTH = Bool(SYSTEM, "lockscreen_independent_widgets_behind_depth", true)
     val REGULAR_BEHIND_DEPTH = Bool(SYSTEM, "lockscreen_regular_widgets_behind_depth", true)
     val APP_BEHIND_DEPTH = Bool(SYSTEM, "lockscreen_app_widgets_behind_depth", true)

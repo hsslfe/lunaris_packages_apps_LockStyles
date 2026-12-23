@@ -428,6 +428,12 @@ fun WidgetsPage(back: () -> Unit, inSheet: Boolean = false, preview: LockScreen?
         ))
         if (!extraInfo) item { DeviceInfoPreview() }
         item { WidgetSlots(widgets) }
+        group(s(R.string.widget_depth_title), Icons.Rounded.Widgets, listOf(
+            switchRow(s(R.string.widget_depth_info), null, Keys.INFO_BEHIND_DEPTH),
+            switchRow(s(R.string.widget_depth_independent), null, Keys.INDEPENDENT_BEHIND_DEPTH),
+            switchRow(s(R.string.widget_depth_regular), null, Keys.REGULAR_BEHIND_DEPTH),
+            switchRow(s(R.string.widget_depth_app), null, Keys.APP_BEHIND_DEPTH),
+        ))
     }
     if (appWidgetsOpen) AppWidgetsBottomSheet(onDismiss = { appWidgetsOpen = false })
 }

@@ -52,6 +52,10 @@ data class ExtraInfoSettings(private val values: Map<String, String?> = emptyMap
                 Keys.WIDGETS_COLOR_MODE,
                 Keys.WIDGETS_CUSTOM_COLOR,
                 Keys.WIDGETS_TRANSPARENCY,
+                Keys.INFO_BEHIND_DEPTH,
+                Keys.INDEPENDENT_BEHIND_DEPTH,
+                Keys.REGULAR_BEHIND_DEPTH,
+                Keys.APP_BEHIND_DEPTH,
             )
 
         fun contains(setting: LockSetting<*>): Boolean = setting in SETTINGS

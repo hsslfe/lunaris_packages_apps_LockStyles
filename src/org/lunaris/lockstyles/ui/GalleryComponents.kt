@@ -591,7 +591,9 @@ internal fun WidgetDepthPreview(
     small: Boolean,
     fullScreen: Boolean = false,
 ): Float? {
+    val extraInfo by Keys.EXTRA_INFO_WIDGETS.state()
     val infoBehind by Keys.INFO_BEHIND_DEPTH.state()
+    val twoRowBehind by Keys.TWO_ROW_BEHIND_DEPTH.state()
     val independentBehind by Keys.INDEPENDENT_BEHIND_DEPTH.state()
     val appBehind by Keys.APP_BEHIND_DEPTH.state()
     val hasDepth = LocalDepthPreview.current != null
@@ -600,12 +602,12 @@ internal fun WidgetDepthPreview(
 
     var bottom = weatherBottom
     if (showExtraInfo) {
-        Box(layer(infoBehind, 1f)) {
+        Box(layer(if (extraInfo) twoRowBehind else infoBehind, 1f)) {
             bottom = ExtraInfoWallpaperLayer(DeviceInfoWallpaperLayer(weatherBottom), wallpaper)
         }
     }
     Box(layer(appBehind, 0f)) {
-        AppWidgetWallpaperLayer(bottom, clockBottom)
+        AppWidgetWallpaperLayer(wallpaper, bottom, clockBottom)
     }
     if (showExtraInfo) {
         Box(layer(independentBehind, 2f)) {

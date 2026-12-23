@@ -47,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -571,18 +572,50 @@ fun LockScreenCard(
                 val weatherBottom = WeatherWallpaperLayer(clockBottom?.layoutBottom,
                     lockscreenWeather, embeddedWeather)
                 ExtraInfoSettingsProvider(extraInfo) {
-                    val legacyBottom = if (showExtraInfo) DeviceInfoWallpaperLayer(weatherBottom)
-                        else weatherBottom
-                    val infoBottom = if (showExtraInfo)
-                        ExtraInfoWallpaperLayer(legacyBottom, wallpaper) else legacyBottom
-                    AppWidgetWallpaperLayer(infoBottom, clockBottom)
-                    if (showExtraInfo) IndependentInfoWallpaperLayer(wallpaper,
-                        small = clock.small && (dynamicClock || clock.face == 0))
-                    DepthWallpaperLayer(wallpaper, presetSettings)
+                    WidgetDepthPreview(wallpaper, presetSettings, weatherBottom, clockBottom,
+                        showExtraInfo, small = clock.small && (dynamicClock || clock.face == 0))
                 }
             }
         }
     }
+}
+
+/** Mirror the keyguard layers without changing the bounds used for notification placement. */
+@Composable
+internal fun WidgetDepthPreview(
+    wallpaper: GalleryWallpaper,
+    settings: PresetSettings?,
+    weatherBottom: Float?,
+    clockBottom: ClockPreviewBounds?,
+    showExtraInfo: Boolean,
+    small: Boolean,
+    fullScreen: Boolean = false,
+): Float? {
+    val infoBehind by Keys.INFO_BEHIND_DEPTH.state()
+    val independentBehind by Keys.INDEPENDENT_BEHIND_DEPTH.state()
+    val appBehind by Keys.APP_BEHIND_DEPTH.state()
+    val hasDepth = LocalDepthPreview.current != null
+    fun layer(behind: Boolean, base: Float) =
+        Modifier.fillMaxSize().zIndex(if (hasDepth && !behind) 11f + base else base)
+
+    var bottom = weatherBottom
+    if (showExtraInfo) {
+        Box(layer(infoBehind, 1f)) {
+            bottom = ExtraInfoWallpaperLayer(DeviceInfoWallpaperLayer(weatherBottom), wallpaper)
+        }
+    }
+    Box(layer(appBehind, 0f)) {
+        AppWidgetWallpaperLayer(bottom, clockBottom)
+    }
+    if (showExtraInfo) {
+        Box(layer(independentBehind, 2f)) {
+            IndependentInfoWallpaperLayer(wallpaper, fullScreen, small = small)
+        }
+    }
+    if (hasDepth) Box(Modifier.fillMaxSize().zIndex(10f)) {
+        DepthWallpaperLayer(wallpaper, settings)
+    }
+    return bottom
 }
 
 /** The clock turns dark over light wallpapers, as the real one does. */

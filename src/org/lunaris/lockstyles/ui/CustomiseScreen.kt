@@ -407,20 +407,16 @@ private fun CustomiseContent(
                 }
 
                 val shownBottom = animatedClockBounds(clockBottom, showSmall)
-                var legacyBottom = shownBottom?.layoutBottom
+                var extraInfoBottom: Float? = null
                 Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - aodProgress }) {
                     val weatherBottom = WeatherWallpaperLayer(shownBottom?.layoutBottom,
                         lockscreenWeather, embeddedWeather)
-                    legacyBottom = DeviceInfoWallpaperLayer(weatherBottom)
-                }
-                var extraInfoBottom: Float? = null
-                Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - aodProgress }) {
-                    val computedBottom = ExtraInfoWallpaperLayer(legacyBottom, wallpaper)
-                    extraInfoBottom = computedBottom
-                    AppWidgetWallpaperLayer(computedBottom, shownBottom)
-                    IndependentInfoWallpaperLayer(wallpaper, fullScreen && !showAod,
-                        small = previewClock.small && (previewDynamic || previewClock.face == 0))
-                    DepthWallpaperLayer(wallpaper, initial.settings)
+                    extraInfoBottom = WidgetDepthPreview(
+                        wallpaper, initial.settings, weatherBottom, shownBottom,
+                        showExtraInfo = true,
+                        small = previewClock.small && (previewDynamic || previewClock.face == 0),
+                        fullScreen = fullScreen && !showAod,
+                    )
                 }
                 val aodClockBottom = shownBottom?.visualBottom ?: shownBottom?.layoutBottom
                 AodAvatarPreviewLayer(
